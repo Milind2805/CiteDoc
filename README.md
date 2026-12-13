@@ -4,7 +4,7 @@ Ask questions about any document (PDF, Word, TXT or Markdown) and get answers wi
 
 The focus of this project is **evaluation**: I wrote a question set first, then measured how each change to retrieval and prompting moved the answers, instead of judging by a few demo questions.
 
-[Live Demo](https://tenderrag-kfh9jgdadjg9jgyasb6dtz.streamlit.app/)
+[Live Demo](https://citedoc-ueraak2g4ap6u7fgt2bbht.streamlit.app/)
 
 ## How it works
 
