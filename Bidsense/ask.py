@@ -1,3 +1,8 @@
+# ask.py
+# Answer a question: retrieve, rerank, (maybe) rewrite the query, build context, ask Gemini,
+# then check the citations and numbers in the answer.
+#
+#   python ask.py
 import hashlib
 import json
 import logging
@@ -26,13 +31,14 @@ REFUSE_BELOW = float(os.environ.get("RAG_REFUSE_BELOW", "0.02"))     # refuse wi
 MIN_DENSE = float(os.environ.get("RAG_MIN_SCORE", "0.60"))  # old gate, used when reranker is off
 EXPAND = int(os.environ.get("RAG_EXPAND", "3"))            # best hits that get their whole clause
 SECTION_MAX = int(os.environ.get("RAG_SECTION_MAX", "1800"))  # send whole clause if shorter
+SECTION_MIN = int(os.environ.get("RAG_SECTION_MIN", "700"))   # shorter clauses also get neighbours
 CONTEXT_MAX = int(os.environ.get("RAG_CONTEXT_MAX", "9000"))  # characters of excerpts
 FALLBACK_MODEL = os.environ.get("RAG_FALLBACK_MODEL", "gemini-3.5-flash")  # "none" to turn off
 FALLBACK_ABOVE = float(os.environ.get("RAG_FALLBACK_ABOVE", "0.5"))  # retry a refusal above this
 USE_RERANKER = query.RERANK_MODEL.lower() != "none"
 SETTINGS = (f"{MODEL}|{MODE}|{TOP_K}|{KEEP}|{MULTIQ}|{REWRITE_BELOW}|{REFUSE_BELOW}|"
             f"{EXPAND}|{SECTION_MAX}|{CONTEXT_MAX}|{query.RERANK_MODEL}|{query.INDEX_VERSION}|"
-            f"{FALLBACK_MODEL}|{FALLBACK_ABOVE}")
+            f"{FALLBACK_MODEL}|{FALLBACK_ABOVE}|{SECTION_MIN}|stem1")
 
 REFUSAL = "I can't find this in the document."
 INSTRUCTIONS = (
@@ -136,6 +142,13 @@ def context_blocks(lib, hits):
             if h["text"] not in sec["text"]:        # chunk runs past the end of the clause
                 text = merge([text, h["text"]])
                 pages.add(h["page"])
+            if len(sec["text"]) < SECTION_MIN:      # tiny clause (e.g. a table cut into pieces):
+                for n in lib.neighbours(h["idx"]):  # the answer is often in the next chunk
+                    if n["text"].startswith("[TABLE]") or n["idx"] in used_idx or n["text"] in text:
+                        continue
+                    used_idx.add(n["idx"])
+                    text = merge([text, n["text"]]) if n["idx"] > h["idx"] else merge([n["text"], text])
+                    pages.add(n["page"])
             blocks.append({"source": h["source"], "pages": sorted(pages), "text": text,
                            "title": sec["title"]})
             continue
@@ -286,10 +299,14 @@ def answer(q, docs=None, lib=None, use_cache=True):
         hits = rerank(q, hits + extra)
 
     confidence = best(hits)
+    # Scanned (OCR) and Hindi text make the reranker score unreliable, so such documents
+    # never get the early refusal: Gemini reads the excerpts and decides.
+    ocr = any(lib.docs[d]["meta"].get("ocr_pages") for d in {h["doc"] for h in hits[:3]})
+    unreliable = ocr or not english(hits)
     if not USE_RERANKER:
         gate = MIN_DENSE
     else:
-        gate = REFUSE_BELOW if english(hits) else 0.0
+        gate = 0.0 if unreliable else REFUSE_BELOW
     if not hits or confidence < gate:
         result = Answer(REFUSAL, hits[:KEEP], llm_calls=calls, rewrote=rewrote,
                         confidence=confidence, seconds=round(time.time() - start, 2))
@@ -305,7 +322,7 @@ def answer(q, docs=None, lib=None, use_cache=True):
     # (or the text is Hindi, where the reranker can't judge), ask the stronger model once.
     fallback = False
     if (text.strip().startswith(REFUSAL[:20]) and FALLBACK_MODEL.lower() != "none"
-            and FALLBACK_MODEL != MODEL and (confidence >= FALLBACK_ABOVE or not english(hits))):
+            and FALLBACK_MODEL != MODEL and (confidence >= FALLBACK_ABOVE or unreliable)):
         try:
             text = generate(prompt, model=FALLBACK_MODEL)
             fallback = True

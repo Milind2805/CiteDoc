@@ -70,12 +70,34 @@ STOP = {"the", "a", "an", "of", "and", "or", "to", "in", "for", "is", "are", "be
         "does", "do", "how", "who", "when", "where"}
 
 
+def stem(w):
+    """Light suffix stripping so 'opened', 'opening' and 'opens' all match 'open'."""
+    if len(w) <= 3 or not (w.isalpha() and w.isascii()):
+        return w
+    if w.endswith("ies") and len(w) > 4:
+        w = w[:-3] + "y"
+    elif w.endswith("ss"):
+        pass
+    elif w.endswith("s"):
+        w = w[:-1]
+    for suffix in ("ing", "ed"):
+        if w.endswith(suffix) and len(w) - len(suffix) >= 3:
+            w = w[:-len(suffix)]
+            if len(w) > 3 and w[-1] == w[-2] and w[-1] not in "lsz":
+                w = w[:-1]                                     # bidding -> bid
+            break
+    if w.endswith("e") and len(w) > 3:
+        w = w[:-1]                                             # date, dated, dates -> dat
+    return w
+
+
 def tokenize(text):
     text = re.sub(r"(?<=\d),(?=\d)", "", text.lower())        # 4,31,005 -> 431005
     out = []
     for t in re.findall(r"[a-z0-9]+(?:\.[0-9]+)*|[\u0900-\u097f]+", text):
         if t in STOP:
             continue
+        t = stem(t)
         out.append(t)
         if "." in t:                                           # 4310.00 also matches 4310
             out.extend(p for p in t.split(".") if p)
