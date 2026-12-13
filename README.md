@@ -4,18 +4,25 @@ Ask questions about any document (PDF, Word, TXT or Markdown) and get answers wi
 
 The focus of this project is **evaluation**: I wrote a question set first, then measured how each change to retrieval and prompting moved the answers, instead of judging by a few demo questions.
 
-[Live Demo](https://citedoc-ueraak2g4ap6u7fgt2bbht.streamlit.app/)
+[Live Demo](https://tenderrag-kfh9jgdadjg9jgyasb6dtz.streamlit.app/)
+
+## Example
+
+```
+Q: How long must the bid remain valid after the bid submission closing date?
+A: 180 days (Bid Data Sheet, TenderDocument.pdf p.16)
+```
 
 ## How it works
 
 1. **Ingest** (`ingest.py`): PDFs are read page by page with PyMuPDF. Word files are read with python-docx, keeping Word's own page breaks when the file has them; TXT and Markdown files (and Word files without page breaks) are split into pages of about 3,000 characters. Word and Markdown headings start new sections. Pages with almost no text are OCR'd with Tesseract (English + Hindi), after turning sideways scans upright. Running headers and footers are removed and the document is split into sections at headings like `9.`, `C. Preparation of Bid`, `Annexure K` or `## Results`.
 2. **Index** (`build_index.py`): ~500-character search chunks cut from each page's text, plus table chunks where every value keeps its column header. Each chunk remembers its clause. Embeddings with `BAAI/bge-small-en-v1.5`, stored per document in `indexes/<name>/` (JSON + `.npy`; non-PDF files get `indexes/<name>_<ext>/`). Only files that changed are rebuilt.
-3. **Retrieve** (`query.py`): hybrid search (BM25 + embeddings, reciprocal rank fusion) over all PDFs or the ones you pick, top 15, then a cross-encoder reranker (`cross-encoder/ms-marco-MiniLM-L-6-v2`) orders them.
+3. **Retrieve** (`query.py`): hybrid search (BM25 with light stemming, so "opened" matches "Opening Date", + embeddings, reciprocal rank fusion) over all PDFs or the ones you pick, top 15, then a cross-encoder reranker (`cross-encoder/ms-marco-MiniLM-L-6-v2`) orders them.
 4. **Rewrite only when unsure** (`ask.py`): if the best reranker score is low, Gemini rewrites the question into the wording a document would use and the extra results are merged. Confident questions skip this call.
 5. **Refuse early:** if nothing scores above the refusal threshold, the answer is "I can't find this in the document." without calling Gemini. Scanned (OCR) and Hindi documents skip this check, because the reranker's scores are unreliable on them; Gemini decides instead.
-6. **Context:** the best 10 chunks are sent; the top 3 are widened to their whole clause (when the clause is short) or to the chunks before and after, across page breaks. `[p.N]` marks inside an excerpt show where pages change.
+6. **Context:** the best 10 chunks are sent; the top 3 are widened to their whole clause (when the clause is short) or to the chunks before and after, across page breaks. Very short clauses (table cells cut into pieces) get the neighbouring chunks as well, because the value is often in the next chunk. `[p.N]` marks inside an excerpt show where pages change.
 7. **Answer:** Gemini (`gemini-3.5-flash-lite`) answers only from the excerpts and cites file and page.
-   - **Second opinion on doubtful refusals:** if the fast model says it can't find the answer although search was confident (reranker score 0.5 or more, or a Hindi page), the stronger `gemini-3.5-flash` is asked once. If its free quota is used up, the first answer is kept. **Not yet shown to help:** on the test split it fired once (an unanswerable question, where it changed nothing and cost an extra call), so keep or drop it based on the next evaluation. `RAG_FALLBACK_MODEL=none` turns it off.
+   - **Second opinion on doubtful refusals:** if the fast model says it can't find the answer although search was confident (reranker score 0.5 or more, or a Hindi page), the stronger `gemini-3.5-flash` is asked once. If its free quota is used up, the first answer is kept. In the evaluation it turned one wrong refusal into the right answer (the scanned estimate, `e03`); on unanswerable questions it only confirms the refusal, at the cost of one extra call. `RAG_FALLBACK_MODEL=none` turns it off.
 8. **Check:** every cited page must be one that was sent, and every number in the answer must appear in the excerpts; otherwise the app shows a warning.
 9. **Cache:** repeated questions are answered from `cache/answers.json` without a Gemini call.
 
@@ -54,12 +61,20 @@ What each change fixed:
 - **More chunks and neighbours:** answers that sit across a chunk boundary
 - **Query rewriting:** questions phrased differently from the tender's wording
 
-Current version: _to be filled in after running the commands below._
+Current version (35 questions on one tender file, a notice and a scanned estimate; keyword scoring, so a correct answer worded differently can show as CHECK or WRONG):
 
-| Split | OK | CHECK | WRONG | Gemini calls / question | Avg seconds |
+| Split | OK | CHECK | WRONG | Gemini calls / question | Median seconds |
 |---|---|---|---|---|---|
-| dev | | | | | |
-| test | | | | | |
+| dev (16) | 11 | 3 | 2 | 1.12 | 1.9 |
+| test (19) | 17 | 1 | 1 | 1.32 | 2.2 |
+
+How to read this:
+
+- Checked by hand, dev is about 13/16: `q05` and `q08` are correct answers that miss one scoring keyword. Real misses are `q06` (partly right), `q09` (gives "see the Bid Data Sheet" instead of the office) and `q11` (refuses although the answer is in the document).
+- On test, `t02` is correct but the scorer wanted the phrase "for building works", so by hand it is 18/19. The real miss is `t03` (the clause about bids more than 10% below the estimate is not found).
+- Both splits were looked at while tuning, so they are not clean held-out tests. Treat them as regression checks, not as accuracy on new documents.
+- Times are medians. The free Gemini tier sometimes retries for minutes when it is overloaded (the slowest question took about 7 minutes), which would distort an average.
+- The stronger-model fallback answered `e03` in this run. It did not rescue `q11`: that question used one extra call and still ended in a refusal.
 
 ### Evaluation tools
 
