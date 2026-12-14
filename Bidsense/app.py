@@ -130,6 +130,8 @@ with st.sidebar:
                                type=["pdf", "docx", "txt", "md"], accept_multiple_files=True)
     handwriting = st.checkbox("Read handwritten pages with Gemini (1 call per page)", value=True)
     translate = st.checkbox("Translate Hindi scanned pages to English (uses Gemini)")
+    st.caption("Excerpts of your documents, and handwritten page images, are sent to Google's "
+               "Gemini API (free tier). Don't upload confidential files.")
     for f in uploads or []:
         add_upload(f, translate, handwriting)
     selected = st.multiselect("Search in", lib.names(), key="selected")
