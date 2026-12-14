@@ -99,7 +99,7 @@ def add_upload(f, translate, handwriting):
             try:
                 chunks, sections, emb, meta = query.build_doc(
                     path, name=name, translate=ask.translate_hindi if translate else None,
-                    transcribe=ask.transcribe_page if handwriting else None, log=status.write)
+                    transcribe=ask.transcribe_pages if handwriting else None, log=status.write)
             except Exception as e:
                 status.update(label=f"Could not read {f.name}: {str(e)[:120]}", state="error")
                 return
@@ -116,10 +116,16 @@ def add_upload(f, translate, handwriting):
             note = f", OCR on {len(meta['ocr_pages'])} pages" if meta["ocr_pages"] else ""
             if meta.get("handwritten_pages"):
                 note += f", {len(meta['handwritten_pages'])} handwritten pages read by Gemini"
-            if meta.get("low_quality_pages"):
-                st.sidebar.warning(f"{len(meta['low_quality_pages'])} pages of {name} look handwritten "
-                                   "or unclear, so answers from them may be missing. Tick "
-                                   "'Read handwritten pages' and upload it again.")
+            low = meta.get("low_quality_pages", [])
+            if low and handwriting:
+                st.sidebar.warning(f"Gemini was busy and could not read {len(low)} pages of {name} "
+                                   f"(p. {', '.join(map(str, low))}), so they use rough OCR text and "
+                                   "answers from them may be missing. Refresh the page and upload "
+                                   "the file again in a minute to retry.")
+            elif low:
+                st.sidebar.warning(f"{len(low)} pages of {name} look handwritten or unclear, so "
+                                   "answers from them may be missing. Tick 'Read handwritten pages' "
+                                   "and upload it again.")
             status.update(label=f"Added {name} ({pages} pages{note})", state="complete")
     st.session_state.added.add(key)
 
@@ -128,7 +134,7 @@ with st.sidebar:
     st.header("Documents")
     uploads = st.file_uploader("Add documents: PDF, Word, TXT or Markdown (this session only)",
                                type=["pdf", "docx", "txt", "md"], accept_multiple_files=True)
-    handwriting = st.checkbox("Read handwritten pages with Gemini (1 call per page)", value=True)
+    handwriting = st.checkbox("Read handwritten pages with Gemini (1 call per 3 pages)", value=True)
     translate = st.checkbox("Translate Hindi scanned pages to English (uses Gemini)")
     st.caption("Excerpts of your documents, and handwritten page images, are sent to Google's "
                "Gemini API (free tier). Don't upload confidential files.")

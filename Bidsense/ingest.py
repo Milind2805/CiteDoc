@@ -25,7 +25,8 @@ PAGE_CHARS = 3000      # Word/TXT files without page breaks are split into pages
 HANDWRITING_CONF = 60  # below this average OCR confidence a page is treated as handwritten
                        # (measured: handwritten notes 34-42, a typed scan 84)
 MAX_TRANSCRIBE = 40    # most pages per document sent to Gemini for transcription
-TRANSCRIBE_WORKERS = int(os.environ.get("RAG_TRANSCRIBE_WORKERS", "4"))  # pages sent to Gemini at once
+TRANSCRIBE_BATCH = int(os.environ.get("RAG_TRANSCRIBE_BATCH", "3"))      # pages per Gemini call
+TRANSCRIBE_WORKERS = int(os.environ.get("RAG_TRANSCRIBE_WORKERS", "4"))  # Gemini calls at once
 PROBE_PAGES = 3        # if this many scanned pages in a row look handwritten, stop checking the rest
 SUFFIXES = (".pdf", ".docx", ".txt", ".md")
 UTF8 = {"encoding": "utf-8", "errors": "replace"}   # Tesseract prints UTF-8; Windows would guess cp1252
@@ -127,35 +128,49 @@ def page_image(page, rotation):
     return page.get_pixmap(dpi=150).tobytes("jpeg", jpg_quality=80)
 
 
-def try_transcribe(transcribe, image, num):
-    """Call Gemini, waiting and retrying when the free tier is busy. Returns (text, messages)."""
-    notes = []
+def try_transcribe(transcribe, images, nums):
+    """Call Gemini for a batch of pages, waiting and retrying when the free tier is busy.
+
+    Returns (list of texts or None per page, messages). If Gemini cannot split a batch into
+    pages, each page is sent on its own.
+    """
+    notes, label = [], "page " + ", ".join(map(str, nums))
     for attempt in range(4):
         try:
-            return transcribe(image), notes
+            return transcribe(images), notes
+        except ValueError:
+            if len(images) == 1:
+                break
+            notes.append(f"{label}: sending these pages one at a time")
+            out = []
+            for img, num in zip(images, nums):
+                got, more = try_transcribe(transcribe, [img], [num])
+                out.append(got[0])
+                notes += more
+            return out, notes
         except Exception as e:
             msg = str(e)
             busy = any(code in msg for code in ("429", "503", "RESOURCE_EXHAUSTED", "UNAVAILABLE"))
             if busy and attempt < 3:
-                notes.append(f"Gemini busy on page {num}, retrying")
-                time.sleep(10 * (attempt + 1))
+                notes.append(f"Gemini busy ({label}), retrying")
+                time.sleep(15 * (attempt + 1))
                 continue
-            notes.append(f"could not transcribe page {num}: {msg[:80]}")
-            return None, notes
-    return None, notes
+            notes.append(f"could not transcribe {label}: {msg[:80]}")
+            break
+    return [None] * len(images), notes
 
 
 def is_hindi(text):
     letters = [c for c in text if c.isalpha()]
     if not letters:
         return False
-    return sum(1 for c in letters if "ऀ" <= c <= "ॿ") / len(letters) > 0.3
+    return sum(1 for c in letters if "\u0900" <= c <= "\u097f") / len(letters) > 0.3
 
 
 def read_pages(path, ocr=True, max_ocr_pages=60, log=print, transcribe=None):
     """Return [{"page", "lines", "ocr", "handwritten", "tables"}] for every page of the document.
 
-    transcribe: optional function(jpeg bytes) -> text (Gemini). Used for pages that OCR
+    transcribe: optional function(list of jpeg bytes) -> list of texts (Gemini). Used for pages that OCR
     cannot read, such as handwritten notes, and for scans when tesseract is not installed.
     Such pages skip the slow full-resolution OCR and are sent to Gemini several at a time.
     """
@@ -209,24 +224,33 @@ def read_pages(path, ocr=True, max_ocr_pages=60, log=print, transcribe=None):
         })
 
     if jobs:
-        log(f"reading {len(jobs)} pages with Gemini, {TRANSCRIBE_WORKERS} at a time")
+        batches = [jobs[k:k + TRANSCRIBE_BATCH] for k in range(0, len(jobs), TRANSCRIBE_BATCH)]
+        log(f"reading {len(jobs)} pages with Gemini ({len(batches)} calls, {f'{TRANSCRIBE_BATCH} pages per call'})")
         with ThreadPoolExecutor(TRANSCRIBE_WORKERS) as pool:
-            results = list(pool.map(lambda job: try_transcribe(transcribe, job[1], job[0]), jobs))
-        for (num, _), (got, notes) in zip(jobs, results):
+            results = list(pool.map(
+                lambda batch: try_transcribe(transcribe, [img for _, img in batch], [n for n, _ in batch]),
+                batches))
+        done = []
+        for batch, (texts, notes) in zip(batches, results):
             for note in notes:
                 log(note)
+            done += [(num, got) for (num, _), got in zip(batch, texts)]
+        for num, got in done:
             p = pages[num - 1]
             if got and got.strip():
                 p.update(text=got, ocr=True, handwritten=True)
             elif langs:                        # Gemini failed: fall back to tesseract
                 log(f"OCR page {num} ({langs}) after Gemini failed")
                 p["text"], _ = ocr_page(doc[num - 1], langs)
-                p.update(ocr=True, low_quality=True)
+                p.update(ocr=True, low_quality=True, gemini_failed=True)
 
     for p in pages:
         lines = [re.sub(r"\s+", " ", l).strip() for l in p.pop("text").splitlines()]
         p["lines"] = [l for l in lines if l]
-    low = [p["page"] for p in pages if p["low_quality"]]
+    failed = [p["page"] for p in pages if p.pop("gemini_failed", False)]
+    if failed:
+        log(f"Gemini could not read pages {failed}; they use rough OCR text")
+    low = [p["page"] for p in pages if p["low_quality"] and p["page"] not in failed]
     if low:
         log(f"{len(low)} pages look handwritten or unclear (OCR confidence below "
             f"{HANDWRITING_CONF}); turn on Gemini reading to index them properly")
@@ -405,7 +429,7 @@ def build(path, ocr=True, translate=None, log=print, transcribe=None):
     """Chunks and sections for one document.
 
     translate: optional function(text) -> English text, used for Hindi pages.
-    transcribe: optional function(jpeg bytes) -> text, used for pages OCR cannot read.
+    transcribe: optional function(list of jpeg bytes) -> list of texts, for pages OCR cannot read.
     """
     source = Path(path).name
     stem = Path(path).stem

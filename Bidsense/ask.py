@@ -88,21 +88,33 @@ def translate_hindi(text):
 
 
 TRANSCRIBE_PROMPT = (
-    "This is a photo or scan of one page, often handwritten notes. Write out all the text on it "
-    "exactly as written, in reading order. The page may be sideways or upside down: read it "
-    "the right way up. Keep headings, numbered points, bullets and arrows (write arrows as ->). "
-    "For a diagram or table, write its labels and what connects to what. Write [?] for a word "
-    "you cannot read. Do not summarise, explain or add anything. Output only the text.")
+    "These are photos or scans of {n} pages, in order, often handwritten notes. For each page, "
+    "write a line '=== PAGE k ===' (k = 1 to {n}) and then all the text on that page exactly as "
+    "written, in reading order. A page may be sideways or upside down: read it the right way up. "
+    "Keep headings, numbered points, bullets and arrows (write arrows as ->). For a diagram or "
+    "table, write its labels and what connects to what. Write [?] for a word you cannot read. "
+    "Do not summarise, explain or add anything.")
 
 
-def transcribe_page(image):
-    """Text of a page image (JPEG bytes), for handwriting and scans that OCR cannot read."""
+def transcribe_pages(images):
+    """Text of each page image (JPEG bytes), for handwriting and scans that OCR cannot read.
+
+    Several pages go in one call, which keeps under the free tier's calls-per-minute limit.
+    Returns one string per image, or raises ValueError if the pages could not be split apart.
+    """
     from google.genai import types
 
-    parts = [types.Part.from_bytes(data=image, mime_type="image/jpeg"), TRANSCRIBE_PROMPT]
-    return client().models.generate_content(
-        model=TRANSCRIBE_MODEL, contents=parts,
-        config=types.GenerateContentConfig(temperature=0)).text
+    parts = [types.Part.from_bytes(data=img, mime_type="image/jpeg") for img in images]
+    text = client().models.generate_content(
+        model=TRANSCRIBE_MODEL, contents=parts + [TRANSCRIBE_PROMPT.format(n=len(images))],
+        config=types.GenerateContentConfig(temperature=0)).text or ""
+    pieces = re.split(r"^[\s*#_]*=+\s*PAGE\s*\d+\s*=+[\s*#_]*$", text, flags=re.MULTILINE | re.IGNORECASE)
+    pages = [p.strip() for p in pieces[1:]]
+    if len(pages) != len(images):
+        if len(images) == 1:
+            return [text.strip()]
+        raise ValueError(f"expected {len(images)} pages, got {len(pages)}")
+    return pages
 
 
 # ---------------------------------------------------------------- retrieval steps

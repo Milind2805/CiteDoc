@@ -22,7 +22,7 @@ args = ap.parse_args()
 import ask
 
 translate = ask.translate_hindi if args.translate else None
-transcribe = ask.transcribe_page if args.handwriting else None
+transcribe = ask.transcribe_pages if args.handwriting else None
 
 for pdf in query.doc_files():
     folder = query.index_folder(pdf.name)
