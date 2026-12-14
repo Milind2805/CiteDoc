@@ -35,6 +35,7 @@ SECTION_MIN = int(os.environ.get("RAG_SECTION_MIN", "700"))   # shorter clauses 
 CONTEXT_MAX = int(os.environ.get("RAG_CONTEXT_MAX", "9000"))  # characters of excerpts
 FALLBACK_MODEL = os.environ.get("RAG_FALLBACK_MODEL", "gemini-3.5-flash")  # "none" to turn off
 FALLBACK_ABOVE = float(os.environ.get("RAG_FALLBACK_ABOVE", "0.5"))  # retry a refusal above this
+TRANSCRIBE_MODEL = os.environ.get("RAG_TRANSCRIBE_MODEL", MODEL)   # reads handwritten pages
 USE_RERANKER = query.RERANK_MODEL.lower() != "none"
 SETTINGS = (f"{MODEL}|{MODE}|{TOP_K}|{KEEP}|{MULTIQ}|{REWRITE_BELOW}|{REFUSE_BELOW}|"
             f"{EXPAND}|{SECTION_MAX}|{CONTEXT_MAX}|{query.RERANK_MODEL}|{query.INDEX_VERSION}|"
@@ -84,6 +85,24 @@ def translate_hindi(text):
         "Translate this OCR text of a Hindi document into English. Keep every "
         "number, amount, date, name and reference number exactly as written. Skip OCR noise. "
         "Output only the translation.\n\n" + text)
+
+
+TRANSCRIBE_PROMPT = (
+    "This is a photo or scan of one page, often handwritten notes. Write out all the text on it "
+    "exactly as written, in reading order. The page may be sideways or upside down: read it "
+    "the right way up. Keep headings, numbered points, bullets and arrows (write arrows as ->). "
+    "For a diagram or table, write its labels and what connects to what. Write [?] for a word "
+    "you cannot read. Do not summarise, explain or add anything. Output only the text.")
+
+
+def transcribe_page(image):
+    """Text of a page image (JPEG bytes), for handwriting and scans that OCR cannot read."""
+    from google.genai import types
+
+    parts = [types.Part.from_bytes(data=image, mime_type="image/jpeg"), TRANSCRIBE_PROMPT]
+    return client().models.generate_content(
+        model=TRANSCRIBE_MODEL, contents=parts,
+        config=types.GenerateContentConfig(temperature=0)).text
 
 
 # ---------------------------------------------------------------- retrieval steps

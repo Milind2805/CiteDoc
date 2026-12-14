@@ -66,10 +66,10 @@ def spend():
     return True
 
 
-def add_upload(f, translate):
+def add_upload(f, translate, handwriting):
     import pymupdf
 
-    key = (f.name, f.size)
+    key = (f.name, f.size, handwriting)
     suffix = Path(f.name).suffix.lower()
     if key in st.session_state.added:
         return
@@ -99,7 +99,7 @@ def add_upload(f, translate):
             try:
                 chunks, sections, emb, meta = query.build_doc(
                     path, name=name, translate=ask.translate_hindi if translate else None,
-                    log=status.write)
+                    transcribe=ask.transcribe_page if handwriting else None, log=status.write)
             except Exception as e:
                 status.update(label=f"Could not read {f.name}: {str(e)[:120]}", state="error")
                 return
@@ -114,6 +114,12 @@ def add_upload(f, translate):
             lib.add(name, chunks, sections, emb, meta)
             st.session_state.selected = st.session_state.selected + [name]
             note = f", OCR on {len(meta['ocr_pages'])} pages" if meta["ocr_pages"] else ""
+            if meta.get("handwritten_pages"):
+                note += f", {len(meta['handwritten_pages'])} handwritten pages read by Gemini"
+            if meta.get("low_quality_pages"):
+                st.sidebar.warning(f"{len(meta['low_quality_pages'])} pages of {name} look handwritten "
+                                   "or unclear, so answers from them may be missing. Tick "
+                                   "'Read handwritten pages' and upload it again.")
             status.update(label=f"Added {name} ({pages} pages{note})", state="complete")
     st.session_state.added.add(key)
 
@@ -122,16 +128,18 @@ with st.sidebar:
     st.header("Documents")
     uploads = st.file_uploader("Add documents: PDF, Word, TXT or Markdown (this session only)",
                                type=["pdf", "docx", "txt", "md"], accept_multiple_files=True)
+    handwriting = st.checkbox("Read handwritten pages with Gemini (1 call per page)", value=True)
     translate = st.checkbox("Translate Hindi scanned pages to English (uses Gemini)")
     for f in uploads or []:
-        add_upload(f, translate)
+        add_upload(f, translate, handwriting)
     selected = st.multiselect("Search in", lib.names(), key="selected")
 
     st.header("About")
     st.write(
         "Ask questions about your own documents and get answers that cite the page. Hybrid "
         "retrieval (BM25 + embeddings), a reranker, and Gemini. Scanned pages are read with "
-        "OCR (English and Hindi). The sample documents are public government tenders."
+        "OCR (English and Hindi), and handwritten pages by Gemini. The sample documents are "
+        "public government tenders."
     )
     st.write("Evaluated on a hand-written question set; see the README for results and limitations.")
     st.write("Code: github.com/Milind2805/CiteDoc")

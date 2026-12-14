@@ -234,11 +234,13 @@ def index_folder(name, index_dir=INDEX_DIR):
     return Path(index_dir) / (p.stem if ext == ".pdf" else f"{p.stem}_{ext.lstrip('.')}")
 
 
-def build_doc(pdf_path, name=None, ocr=True, translate=None, embeddings=True, log=print):
+def build_doc(pdf_path, name=None, ocr=True, translate=None, embeddings=True, log=print,
+              transcribe=None):
     """Read, chunk and embed one document. Returns (chunks, sections, emb, meta)."""
     import ingest
 
-    chunks, sections, info = ingest.build(pdf_path, ocr=ocr, translate=translate, log=log)
+    chunks, sections, info = ingest.build(pdf_path, ocr=ocr, translate=translate, log=log,
+                                          transcribe=transcribe)
     if name:
         for c in chunks:
             c["source"] = name

@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from collections import Counter
 from pathlib import Path
 
@@ -19,6 +20,9 @@ MIN_TEXT = 50          # a page with fewer characters than this is treated as sc
 SMALL_SECTION = 150    # sections shorter than this are merged into the next one
 OCR_DPI = 300
 PAGE_CHARS = 3000      # Word/TXT files without page breaks are split into pages of this size
+HANDWRITING_CONF = 60  # below this average OCR confidence a page is treated as handwritten
+                       # (measured: handwritten notes 34-42, a typed scan 84)
+MAX_TRANSCRIBE = 40    # most pages per document sent to Gemini for transcription
 SUFFIXES = (".pdf", ".docx", ".txt", ".md")
 UTF8 = {"encoding": "utf-8", "errors": "replace"}   # Tesseract prints UTF-8; Windows would guess cp1252
 
@@ -61,7 +65,10 @@ def ocr_langs():
 
 
 def ocr_page(page, langs):
-    """OCR one page with tesseract, turning it upright first (scans are often sideways)."""
+    """OCR one page with tesseract, turning it upright first (scans are often sideways).
+
+    Returns (text, confidence), where confidence is tesseract's average word confidence (0-100).
+    """
     with tempfile.TemporaryDirectory() as tmp:
         small = Path(tmp) / "small.png"
         page.get_pixmap(dpi=150).save(small)
@@ -72,8 +79,43 @@ def ocr_page(page, langs):
             page.set_rotation((page.rotation + int(m.group(1))) % 360)
         big = Path(tmp) / "page.png"
         page.get_pixmap(dpi=OCR_DPI).save(big)
-        return subprocess.run(["tesseract", str(big), "-", "-l", langs, "--psm", "3"],
-                              capture_output=True, text=True, **UTF8).stdout
+        out = Path(tmp) / "out"
+        subprocess.run(["tesseract", str(big), str(out), "-l", langs, "--psm", "3", "txt", "tsv"],
+                       capture_output=True, text=True, **UTF8)
+        text = out.with_suffix(".txt").read_text(encoding="utf-8", errors="replace") \
+            if out.with_suffix(".txt").exists() else ""
+        confs = []
+        tsv = out.with_suffix(".tsv")
+        if tsv.exists():
+            for row in tsv.read_text(encoding="utf-8", errors="replace").splitlines()[1:]:
+                cols = row.split("\t")
+                if len(cols) == 12 and cols[0] == "5" and cols[11].strip():
+                    try:
+                        confs.append(float(cols[10]))
+                    except ValueError:
+                        pass
+        return text, (sum(confs) / len(confs) if confs else 0.0)
+
+
+def page_image(page, rotation):
+    """JPEG of the page as it was photographed (tesseract's rotation guess fails on handwriting)."""
+    page.set_rotation(rotation)
+    return page.get_pixmap(dpi=150).tobytes("jpeg", jpg_quality=80)
+
+
+def try_transcribe(transcribe, image, log, num):
+    """Call Gemini, waiting and retrying when the free tier is busy or rate-limited."""
+    for attempt in range(3):
+        try:
+            return transcribe(image)
+        except Exception as e:
+            msg = str(e)
+            if attempt < 2 and any(code in msg for code in ("429", "503", "RESOURCE_EXHAUSTED", "UNAVAILABLE")):
+                log(f"Gemini busy on page {num}, waiting 20 s")
+                time.sleep(20)
+                continue
+            log(f"could not transcribe page {num}: {msg[:80]}")
+            return None
 
 
 def is_hindi(text):
@@ -83,8 +125,12 @@ def is_hindi(text):
     return sum(1 for c in letters if "ऀ" <= c <= "ॿ") / len(letters) > 0.3
 
 
-def read_pages(path, ocr=True, max_ocr_pages=60, log=print):
-    """Return [{"page", "lines", "ocr", "tables"}] for every page of the document."""
+def read_pages(path, ocr=True, max_ocr_pages=60, log=print, transcribe=None):
+    """Return [{"page", "lines", "ocr", "handwritten", "tables"}] for every page of the document.
+
+    transcribe: optional function(jpeg bytes) -> text (Gemini). Used for pages that OCR
+    cannot read, such as handwritten notes, and for scans when tesseract is not installed.
+    """
     suffix = Path(path).suffix.lower()
     if suffix == ".docx":
         return docx_pages(path)
@@ -94,28 +140,46 @@ def read_pages(path, ocr=True, max_ocr_pages=60, log=print):
     doc = pymupdf.open(path)
     langs = ocr_langs() if ocr and has_tesseract() else None
     if ocr and not langs:
-        log("tesseract is not installed: scanned pages will be skipped")
-    pages, n_ocr = [], 0
+        log("tesseract is not installed: scanned pages will be skipped"
+            if not transcribe else "tesseract is not installed: scanned pages will be read by Gemini")
+    pages, n_ocr, n_gemini, skipped = [], 0, 0, []
     for num, page in enumerate(doc, start=1):
         text = page.get_text()
-        used_ocr = False
+        used_ocr = handwritten = False
         scanned = len(text.strip()) < MIN_TEXT
         legacy = not scanned and looks_legacy_hindi(text)
-        if (scanned or legacy) and langs and n_ocr < max_ocr_pages:
-            log(f"OCR page {num} ({langs})" + (" - old Hindi font, text layer is unreadable" if legacy else ""))
+        if (scanned or legacy) and ocr and n_ocr < max_ocr_pages:
+            rotation = page.rotation
+            conf = 0.0
             keep = identifiers(text) if legacy else []
-            text = ocr_page(page, langs)
-            if keep:
+            if langs:
+                log(f"OCR page {num} ({langs})" + (" - old Hindi font, text layer is unreadable" if legacy else ""))
+                text, conf = ocr_page(page, langs)
+                used_ocr = True
+            if scanned and conf < HANDWRITING_CONF:
+                if transcribe and n_gemini < MAX_TRANSCRIBE:
+                    log(f"page {num}: OCR could not read it (confidence {conf:.0f}), reading it with Gemini")
+                    got = try_transcribe(transcribe, page_image(page, rotation), log, num)
+                    n_gemini += 1
+                    if got and got.strip():
+                        text, used_ocr, handwritten = got, True, True
+                elif langs:
+                    skipped.append(num)
+            if keep and used_ocr:
                 text += "\n[TEXT LAYER] " + " ".join(keep)
-            used_ocr = True
             n_ocr += 1
         lines = [re.sub(r"\s+", " ", l).strip() for l in text.splitlines()]
         pages.append({
             "page": num,
             "lines": [l for l in lines if l],
             "ocr": used_ocr,
+            "handwritten": handwritten,
+            "low_quality": num in skipped,
             "tables": [] if used_ocr else table_rows(page),
         })
+    if skipped:
+        log(f"{len(skipped)} pages look handwritten or unclear (OCR confidence below "
+            f"{HANDWRITING_CONF}); turn on Gemini reading to index them properly")
     return pages
 
 
@@ -287,14 +351,15 @@ def chunk_text(text, size=CHUNK_CHARS, overlap=OVERLAP):
     return out
 
 
-def build(path, ocr=True, translate=None, log=print):
+def build(path, ocr=True, translate=None, log=print, transcribe=None):
     """Chunks and sections for one document.
 
     translate: optional function(text) -> English text, used for Hindi pages.
+    transcribe: optional function(jpeg bytes) -> text, used for pages OCR cannot read.
     """
     source = Path(path).name
     stem = Path(path).stem
-    pages = read_pages(path, ocr=ocr, log=log)
+    pages = read_pages(path, ocr=ocr, log=log, transcribe=transcribe)
 
     if translate:
         for p in pages:
@@ -361,6 +426,8 @@ def build(path, ocr=True, translate=None, log=print):
     info = {
         "pages": len(pages),
         "ocr_pages": [p["page"] for p in pages if p["ocr"]],
+        "handwritten_pages": [p["page"] for p in pages if p.get("handwritten")],
+        "low_quality_pages": [p["page"] for p in pages if p.get("low_quality")],
         "empty_pages": [p["page"] for p in pages if not p["lines"]],
         "format": Path(path).suffix.lower().lstrip("."),
     }
