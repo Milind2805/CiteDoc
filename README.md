@@ -6,13 +6,6 @@ The focus of this project is **evaluation**: I wrote a question set first, then 
 
 [Live Demo](https://tenderrag-kfh9jgdadjg9jgyasb6dtz.streamlit.app/)
 
-## Example
-
-```
-Q: How long must the bid remain valid after the bid submission closing date?
-A: 180 days (Bid Data Sheet, TenderDocument.pdf p.16)
-```
-
 ## How it works
 
 1. **Ingest** (`ingest.py`): PDFs are read page by page with PyMuPDF. Word files are read with python-docx, keeping Word's own page breaks when the file has them; TXT and Markdown files (and Word files without page breaks) are split into pages of about 3,000 characters. Word and Markdown headings start new sections. Pages with almost no text are OCR'd with Tesseract (English + Hindi), after turning sideways scans upright. If Tesseract's average word confidence on a page is below 60 (handwritten notes score about 30 to 45, a clean typed scan about 84), the page image is sent to Gemini to be transcribed instead: one call per page, at most 40 per document, with a wait-and-retry when the free tier is busy. Running headers and footers are removed and the document is split into sections at headings like `9.`, `C. Preparation of Bid`, `Annexure K` or `## Results`.
