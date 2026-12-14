@@ -1,14 +1,16 @@
 # CiteDoc
 
-Ask questions about any document (PDF, Word, TXT or Markdown) and get answers with page citations. It was built and evaluated on real e-procurement tender PDFs, including scanned Hindi pages, which are a hard test case. It uses free tools only: local embeddings, a local reranker and the Gemini free tier.
+Ask questions about any document (PDF, Word, TXT or Markdown) and get answers with page citations. It was built and evaluated on real e-procurement tender PDFs, including scanned Hindi pages, which are a hard test case. It also reads handwritten notes. It uses free tools only: local embeddings, a local reranker, Tesseract OCR and the Gemini free tier.
 
 The focus of this project is **evaluation**: I wrote a question set first, then measured how each change to retrieval and prompting moved the answers, instead of judging by a few demo questions.
 
 [Live Demo](https://citedoc-ueraak2g4ap6u7fgt2bbht.streamlit.app/)
 
+> **Privacy:** search runs locally, but the excerpts used to answer each question (and, for handwritten pages, the page images) are sent to Google's Gemini API. On the free tier Google may use this content to improve its products, and human reviewers may read it. Don't upload confidential documents to the demo. A fully offline mode is planned (see *What I'd do next*).
+
 ## How it works
 
-1. **Ingest** (`ingest.py`): PDFs are read page by page with PyMuPDF. Word files are read with python-docx, keeping Word's own page breaks when the file has them; TXT and Markdown files (and Word files without page breaks) are split into pages of about 3,000 characters. Word and Markdown headings start new sections. Pages with almost no text are OCR'd with Tesseract (English + Hindi), after turning sideways scans upright. If Tesseract's average word confidence on a page is below 60 (handwritten notes score about 30 to 45, a clean typed scan about 84), the page image is sent to Gemini to be transcribed instead: one call per page, at most 40 per document, with a wait-and-retry when the free tier is busy. Running headers and footers are removed and the document is split into sections at headings like `9.`, `C. Preparation of Bid`, `Annexure K` or `## Results`.
+1. **Ingest** (`ingest.py`): PDFs are read page by page with PyMuPDF. Word files are read with python-docx, keeping Word's own page breaks when the file has them; TXT and Markdown files (and Word files without page breaks) are split into pages of about 3,000 characters. Word and Markdown headings start new sections. Pages with almost no text are OCR'd with Tesseract (English + Hindi), after turning sideways scans upright. Handwritten pages are sent to Gemini to be transcribed instead (one call per page, at most 40 per document). To decide which pages those are, a quick low-resolution OCR pass measures Tesseract's average word confidence: handwriting scores about 30 to 45, a typed scan 75 to 85, and the cut-off is 60. These pages skip the slow full-resolution OCR. If the first 3 scanned pages all look handwritten, the rest of the document is assumed to be notes and is not checked page by page. Gemini reads 4 pages at a time, waiting and retrying when the free tier is busy. This brought a 33-page set of handwritten notes from several minutes to about a minute in local tests. Running headers and footers are removed and the document is split into sections at headings like `9.`, `C. Preparation of Bid`, `Annexure K` or `## Results`.
 2. **Index** (`build_index.py`): ~500-character search chunks cut from each page's text, plus table chunks where every value keeps its column header. Each chunk remembers its clause. Embeddings with `BAAI/bge-small-en-v1.5`, stored per document in `indexes/<name>/` (JSON + `.npy`; non-PDF files get `indexes/<name>_<ext>/`). Only files that changed are rebuilt.
 3. **Retrieve** (`query.py`): hybrid search (BM25 with light stemming, so "opened" matches "Opening Date", + embeddings, reciprocal rank fusion) over all PDFs or the ones you pick, top 15, then a cross-encoder reranker (`cross-encoder/ms-marco-MiniLM-L-6-v2`) orders them.
 4. **Rewrite only when unsure** (`ask.py`): if the best reranker score is low, Gemini rewrites the question into the wording a document would use and the extra results are merged. Confident questions skip this call.
@@ -34,7 +36,7 @@ To add a document permanently, put it in `Bidsense/data/` and run `python build_
 `eval.json` has 35 questions in two splits:
 
 - **dev (16):** the original questions on `TenderDocument.pdf`. All settings were tuned on these.
-- **test (19):** held out, never used for tuning: 12 more on `TenderDocument.pdf` (2 unanswerable), 4 on the tender notice, 3 on the scanned Hindi technical sanction (`esima12.pdf`).
+- **test (19):** written as a held-out set (but see below: it was later looked at while tuning): 12 more on `TenderDocument.pdf` (2 unanswerable), 4 on the tender notice, 3 on the scanned Hindi technical sanction (`esima12.pdf`).
 
 Answers are auto-scored against gold numbers/keywords (`eval_answers.py`); anything the scorer cannot decide is marked CHECK. The script also logs Gemini calls, seconds and warnings per question.
 
@@ -84,6 +86,7 @@ python eval_answers.py --split test
 
 - **Small question set.** 35 questions is still small; the dev score is optimistic because settings were picked on it.
 - **Hindi.** The embedding model and reranker are English-only, so English questions cannot find Hindi text. Build the index with `python build_index.py --translate --force` (one Gemini call per Hindi page) so each Hindi page also carries an English translation; without it, Hindi pages rank poorly and the early refusal check is skipped for them. Translations are machine-made: check amounts against the cited page. OCR on handwritten or blurry pages is mostly noise unless they are read by Gemini (see below).
+- **Privacy.** Only search is local; answering (and reading handwriting) uses the Gemini API, which on the free tier may keep and use what is sent.
 - **Handwriting.** Gemini's transcription of handwritten notes is usually readable but can misread words, numbers or diagrams, and anything it cannot read is marked `[?]`. Always check the cited page. Clear printed or typed documents give better answers than photos of notes.
 - **Legacy Hindi fonts.** `Tendernotice_1.pdf` is typed in a Kruti Dev-style font, so its text layer extracts as Latin gibberish. The indexer detects such pages and reads them with OCR instead. It also states that rates are valid for 120 days from opening, while `TenderDocument.pdf` says 180 days.
 - **Cross-references.** Tenders often say "as specified in the Bid Data Sheet", so the answer lives on a different page from the clause that asks the question.
@@ -106,7 +109,7 @@ streamlit run app.py                # the web app
 
 Commit the `indexes/` folder after building so the deployed app starts fast; otherwise it builds the index on its first start.
 
-Settings (environment variables, defaults in `ask.py`): `RAG_TOP_K=15`, `RAG_KEEP=10`, `RAG_EXPAND=3`, `RAG_SECTION_MAX=1800`, `RAG_REWRITE_BELOW=0.30`, `RAG_REFUSE_BELOW=0.02`, `RAG_MULTIQ=1`, `RAG_MODE=hybrid`, `RAG_RERANKER=cross-encoder/ms-marco-MiniLM-L-6-v2` (`none` turns it off), `RAG_MODEL=gemini-3.5-flash-lite`, `RAG_FALLBACK_MODEL=gemini-3.5-flash` (`none` turns it off), `RAG_FALLBACK_ABOVE=0.5`, `RAG_TRANSCRIBE_MODEL` (model that reads handwritten pages, defaults to `RAG_MODEL`).
+Settings (environment variables, defaults in `ask.py`): `RAG_TOP_K=15`, `RAG_KEEP=10`, `RAG_EXPAND=3`, `RAG_SECTION_MAX=1800`, `RAG_REWRITE_BELOW=0.30`, `RAG_REFUSE_BELOW=0.02`, `RAG_MULTIQ=1`, `RAG_MODE=hybrid`, `RAG_RERANKER=cross-encoder/ms-marco-MiniLM-L-6-v2` (`none` turns it off), `RAG_MODEL=gemini-3.5-flash-lite`, `RAG_FALLBACK_MODEL=gemini-3.5-flash` (`none` turns it off), `RAG_FALLBACK_ABOVE=0.5`, `RAG_TRANSCRIBE_MODEL` (model that reads handwritten pages, defaults to `RAG_MODEL`), `RAG_TRANSCRIBE_WORKERS=4` (pages read at the same time; lower it if the free tier keeps saying busy).
 
 ## Stack
 
@@ -114,5 +117,6 @@ Python · PyMuPDF · python-docx · Tesseract OCR · sentence-transformers (bge-
 
 ## What I'd do next
 
+- An offline mode: answer with a local model through Ollama, so no document leaves the computer, and measure the accuracy cost on the same question set
 - Resolve "see Bid Data Sheet" cross-references explicitly
 - A multilingual embedding model for Hindi tenders
