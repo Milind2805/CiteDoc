@@ -4,11 +4,18 @@ Ask questions about any document (PDF, Word, TXT or Markdown) and get answers wi
 
 The focus of this project is **evaluation**: I wrote a question set first, then measured how each change to retrieval and prompting moved the answers, instead of judging by a few demo questions.
 
-[Live Demo](https://citedoc-ueraak2g4ap6u7fgt2bbht.streamlit.app/)
+[Live Demo](https://tenderrag-kfh9jgdadjg9jgyasb6dtz.streamlit.app/)
+
+## Example
+
+```
+Q: How long must the bid remain valid after the bid submission closing date?
+A: 180 days (Bid Data Sheet, TenderDocument.pdf p.16)
+```
 
 ## How it works
 
-1. **Ingest** (`ingest.py`): PDFs are read page by page with PyMuPDF. Word files are read with python-docx, keeping Word's own page breaks when the file has them; TXT and Markdown files (and Word files without page breaks) are split into pages of about 3,000 characters. Word and Markdown headings start new sections. Pages with almost no text are OCR'd with Tesseract (English + Hindi), after turning sideways scans upright. Running headers and footers are removed and the document is split into sections at headings like `9.`, `C. Preparation of Bid`, `Annexure K` or `## Results`.
+1. **Ingest** (`ingest.py`): PDFs are read page by page with PyMuPDF. Word files are read with python-docx, keeping Word's own page breaks when the file has them; TXT and Markdown files (and Word files without page breaks) are split into pages of about 3,000 characters. Word and Markdown headings start new sections. Pages with almost no text are OCR'd with Tesseract (English + Hindi), after turning sideways scans upright. If Tesseract's average word confidence on a page is below 60 (handwritten notes score about 30 to 45, a clean typed scan about 84), the page image is sent to Gemini to be transcribed instead: one call per page, at most 40 per document, with a wait-and-retry when the free tier is busy. Running headers and footers are removed and the document is split into sections at headings like `9.`, `C. Preparation of Bid`, `Annexure K` or `## Results`.
 2. **Index** (`build_index.py`): ~500-character search chunks cut from each page's text, plus table chunks where every value keeps its column header. Each chunk remembers its clause. Embeddings with `BAAI/bge-small-en-v1.5`, stored per document in `indexes/<name>/` (JSON + `.npy`; non-PDF files get `indexes/<name>_<ext>/`). Only files that changed are rebuilt.
 3. **Retrieve** (`query.py`): hybrid search (BM25 with light stemming, so "opened" matches "Opening Date", + embeddings, reciprocal rank fusion) over all PDFs or the ones you pick, top 15, then a cross-encoder reranker (`cross-encoder/ms-marco-MiniLM-L-6-v2`) orders them.
 4. **Rewrite only when unsure** (`ask.py`): if the best reranker score is low, Gemini rewrites the question into the wording a document would use and the extra results are merged. Confident questions skip this call.
@@ -25,7 +32,7 @@ The focus of this project is **evaluation**: I wrote a question set first, then 
 
 ### Your own documents
 
-In the app, upload up to 3 documents (PDF, Word, TXT or Markdown; 20 MB and 150 pages each). They are indexed in your session only (OCR included) and can be searched alone or together with the built-in samples. Tick "Translate Hindi scanned pages" to add an English translation of Hindi pages (one Gemini call per page), which makes them searchable with English questions.
+In the app, upload up to 3 documents (PDF, Word, TXT or Markdown; 20 MB and 150 pages each). They are indexed in your session only (OCR included) and can be searched alone or together with the built-in samples. "Read handwritten pages with Gemini" is on by default and only affects pages that OCR cannot read. Tick "Translate Hindi scanned pages" to add an English translation of Hindi pages (one Gemini call per page), which makes them searchable with English questions.
 
 To add a document permanently, put it in `Bidsense/data/` and run `python build_index.py`.
 
@@ -83,7 +90,8 @@ python eval_answers.py --split test
 ## Limitations (read before trusting the numbers)
 
 - **Small question set.** 35 questions is still small; the dev score is optimistic because settings were picked on it.
-- **Hindi.** The embedding model and reranker are English-only, so English questions cannot find Hindi text. Build the index with `python build_index.py --translate --force` (one Gemini call per Hindi page) so each Hindi page also carries an English translation; without it, Hindi pages rank poorly and the early refusal check is skipped for them. Translations are machine-made: check amounts against the cited page. OCR on handwritten estimate pages is mostly noise.
+- **Hindi.** The embedding model and reranker are English-only, so English questions cannot find Hindi text. Build the index with `python build_index.py --translate --force` (one Gemini call per Hindi page) so each Hindi page also carries an English translation; without it, Hindi pages rank poorly and the early refusal check is skipped for them. Translations are machine-made: check amounts against the cited page. OCR on handwritten or blurry pages is mostly noise unless they are read by Gemini (see below).
+- **Handwriting.** Gemini's transcription of handwritten notes is usually readable but can misread words, numbers or diagrams, and anything it cannot read is marked `[?]`. Always check the cited page. Clear printed or typed documents give better answers than photos of notes.
 - **Legacy Hindi fonts.** `Tendernotice_1.pdf` is typed in a Kruti Dev-style font, so its text layer extracts as Latin gibberish. The indexer detects such pages and reads them with OCR instead. It also states that rates are valid for 120 days from opening, while `TenderDocument.pdf` says 180 days.
 - **Cross-references.** Tenders often say "as specified in the Bid Data Sheet", so the answer lives on a different page from the clause that asks the question.
 - **Conflicting values.** The tender states two different EMD amounts on different pages (p.4 and p.16); the system should show both with citations, not pick one.
@@ -96,6 +104,7 @@ cd Bidsense
 pip install -r requirements.txt     # also install Tesseract for OCR (packages.txt on Linux)
 python build_index.py               # index every document in data/ (first run downloads the models)
 python build_index.py --translate --force   # same, plus English translations of Hindi pages (needs GEMINI_API_KEY)
+python build_index.py --handwriting --force # read handwritten or unreadable scanned pages with Gemini (needs GEMINI_API_KEY)
 export GEMINI_API_KEY=...           # PowerShell: $env:GEMINI_API_KEY="..."
 python facts.py                     # optional: overview of each document
 python ask.py                       # ask questions in the terminal
@@ -104,7 +113,7 @@ streamlit run app.py                # the web app
 
 Commit the `indexes/` folder after building so the deployed app starts fast; otherwise it builds the index on its first start.
 
-Settings (environment variables, defaults in `ask.py`): `RAG_TOP_K=15`, `RAG_KEEP=10`, `RAG_EXPAND=3`, `RAG_SECTION_MAX=1800`, `RAG_REWRITE_BELOW=0.30`, `RAG_REFUSE_BELOW=0.02`, `RAG_MULTIQ=1`, `RAG_MODE=hybrid`, `RAG_RERANKER=cross-encoder/ms-marco-MiniLM-L-6-v2` (`none` turns it off), `RAG_MODEL=gemini-3.5-flash-lite`, `RAG_FALLBACK_MODEL=gemini-3.5-flash` (`none` turns it off), `RAG_FALLBACK_ABOVE=0.5`.
+Settings (environment variables, defaults in `ask.py`): `RAG_TOP_K=15`, `RAG_KEEP=10`, `RAG_EXPAND=3`, `RAG_SECTION_MAX=1800`, `RAG_REWRITE_BELOW=0.30`, `RAG_REFUSE_BELOW=0.02`, `RAG_MULTIQ=1`, `RAG_MODE=hybrid`, `RAG_RERANKER=cross-encoder/ms-marco-MiniLM-L-6-v2` (`none` turns it off), `RAG_MODEL=gemini-3.5-flash-lite`, `RAG_FALLBACK_MODEL=gemini-3.5-flash` (`none` turns it off), `RAG_FALLBACK_ABOVE=0.5`, `RAG_TRANSCRIBE_MODEL` (model that reads handwritten pages, defaults to `RAG_MODEL`).
 
 ## Stack
 
