@@ -128,36 +128,42 @@ def page_image(page, rotation):
     return page.get_pixmap(dpi=150).tobytes("jpeg", jpg_quality=80)
 
 
-def try_transcribe(transcribe, images, nums):
+def try_transcribe(transcribe, images, nums, attempts=4):
     """Call Gemini for a batch of pages, waiting and retrying when the free tier is busy.
 
-    Returns (list of texts or None per page, messages). If Gemini cannot split a batch into
-    pages, each page is sent on its own.
+    Returns (list of texts or None per page, messages, error reasons). If Gemini's reply cannot
+    be split into pages, each page is sent on its own.
     """
-    notes, label = [], "page " + ", ".join(map(str, nums))
-    for attempt in range(4):
+    notes, errors, label = [], [], "page " + ", ".join(map(str, nums))
+    for attempt in range(attempts):
         try:
-            return transcribe(images), notes
-        except ValueError:
+            return transcribe(images), notes, errors
+        except ValueError as e:
             if len(images) == 1:
+                notes.append(f"could not read Gemini's reply for {label}: {e}")
+                errors.append("reply could not be split into pages")
                 break
-            notes.append(f"{label}: sending these pages one at a time")
+            notes.append(f"{label}: reply could not be split into pages, sending them one at a time")
             out = []
             for img, num in zip(images, nums):
-                got, more = try_transcribe(transcribe, [img], [num])
+                got, more, errs = try_transcribe(transcribe, [img], [num], attempts=2)
                 out.append(got[0])
                 notes += more
-            return out, notes
+                errors += errs
+            return out, notes, errors
         except Exception as e:
-            msg = str(e)
+            msg = f"{type(e).__name__}: {e}"
             busy = any(code in msg for code in ("429", "503", "RESOURCE_EXHAUSTED", "UNAVAILABLE"))
-            if busy and attempt < 3:
-                notes.append(f"Gemini busy ({label}), retrying")
+            if busy and attempt < attempts - 1:
+                notes.append(f"Gemini busy ({label}), retrying: {msg[:120]}")
                 time.sleep(15 * (attempt + 1))
                 continue
-            notes.append(f"could not transcribe {label}: {msg[:80]}")
+            notes.append(f"could not transcribe {label}: {msg[:200]}")
+            errors.append("rate limit or quota (429)" if "429" in msg or "RESOURCE_EXHAUSTED" in msg
+                          else "Gemini overloaded (503)" if busy
+                          else msg[:120])
             break
-    return [None] * len(images), notes
+    return [None] * len(images), notes, errors
 
 
 def is_hindi(text):
@@ -174,6 +180,12 @@ def read_pages(path, ocr=True, max_ocr_pages=60, log=print, transcribe=None):
     cannot read, such as handwritten notes, and for scans when tesseract is not installed.
     Such pages skip the slow full-resolution OCR and are sent to Gemini several at a time.
     """
+    show = log
+
+    def log(msg):
+        print(f"[ingest] {Path(path).name}: {msg}", flush=True)     # also in the server log
+        show(msg)
+
     suffix = Path(path).suffix.lower()
     if suffix == ".docx":
         return docx_pages(path)
@@ -225,31 +237,53 @@ def read_pages(path, ocr=True, max_ocr_pages=60, log=print, transcribe=None):
 
     if jobs:
         batches = [jobs[k:k + TRANSCRIBE_BATCH] for k in range(0, len(jobs), TRANSCRIBE_BATCH)]
-        log(f"reading {len(jobs)} pages with Gemini ({len(batches)} calls, {f'{TRANSCRIBE_BATCH} pages per call'})")
+        log(f"reading {len(jobs)} pages with Gemini ({len(batches)} calls, {TRANSCRIBE_BATCH} pages per call)")
         with ThreadPoolExecutor(TRANSCRIBE_WORKERS) as pool:
             results = list(pool.map(
                 lambda batch: try_transcribe(transcribe, [img for _, img in batch], [n for n, _ in batch]),
                 batches))
-        done = []
-        for batch, (texts, notes) in zip(batches, results):
+        got_text, reasons = {}, {}
+        for batch, (texts, notes, errors) in zip(batches, results):
             for note in notes:
                 log(note)
-            done += [(num, got) for (num, _), got in zip(batch, texts)]
-        for num, got in done:
+            for (num, _), got in zip(batch, texts):
+                if got and got.strip():
+                    got_text[num] = got
+                elif errors:
+                    reasons[num] = errors[-1]
+
+        missing = [(num, img) for num, img in jobs if num not in got_text]
+        if missing:                            # second chance, one page at a time, after a pause
+            log(f"retrying {len(missing)} pages one at a time in 20 s")
+            time.sleep(20)
+            for num, img in missing:
+                texts, notes, errors = try_transcribe(transcribe, [img], [num], attempts=2)
+                for note in notes:
+                    log(note)
+                if texts[0] and texts[0].strip():
+                    got_text[num] = texts[0]
+                    reasons.pop(num, None)
+                elif errors:
+                    reasons[num] = errors[-1]
+
+        for num, _ in jobs:
             p = pages[num - 1]
-            if got and got.strip():
-                p.update(text=got, ocr=True, handwritten=True)
-            elif langs:                        # Gemini failed: fall back to tesseract
-                log(f"OCR page {num} ({langs}) after Gemini failed")
-                p["text"], _ = ocr_page(doc[num - 1], langs)
-                p.update(ocr=True, low_quality=True, gemini_failed=True)
+            if num in got_text:
+                p.update(text=got_text[num], ocr=True, handwritten=True)
+            else:                              # Gemini failed: fall back to tesseract
+                p["gemini_error"] = reasons.get(num, "unknown")
+                if langs:
+                    log(f"OCR page {num} ({langs}) after Gemini failed")
+                    p["text"], _ = ocr_page(doc[num - 1], langs)
+                p.update(ocr=bool(langs), low_quality=True)
 
     for p in pages:
         lines = [re.sub(r"\s+", " ", l).strip() for l in p.pop("text").splitlines()]
         p["lines"] = [l for l in lines if l]
-    failed = [p["page"] for p in pages if p.pop("gemini_failed", False)]
+    failed = [p["page"] for p in pages if p.get("gemini_error")]
     if failed:
-        log(f"Gemini could not read pages {failed}; they use rough OCR text")
+        why = sorted({p["gemini_error"] for p in pages if p.get("gemini_error")})
+        log(f"Gemini could not read pages {failed} ({'; '.join(why)}); they use rough OCR text")
     low = [p["page"] for p in pages if p["low_quality"] and p["page"] not in failed]
     if low:
         log(f"{len(low)} pages look handwritten or unclear (OCR confidence below "
@@ -502,6 +536,7 @@ def build(path, ocr=True, translate=None, log=print, transcribe=None):
         "ocr_pages": [p["page"] for p in pages if p["ocr"]],
         "handwritten_pages": [p["page"] for p in pages if p.get("handwritten")],
         "low_quality_pages": [p["page"] for p in pages if p.get("low_quality")],
+        "gemini_errors": sorted({p["gemini_error"] for p in pages if p.get("gemini_error")}),
         "empty_pages": [p["page"] for p in pages if not p["lines"]],
         "format": Path(path).suffix.lower().lstrip("."),
     }

@@ -118,10 +118,11 @@ def add_upload(f, translate, handwriting):
                 note += f", {len(meta['handwritten_pages'])} handwritten pages read by Gemini"
             low = meta.get("low_quality_pages", [])
             if low and handwriting:
-                st.sidebar.warning(f"Gemini was busy and could not read {len(low)} pages of {name} "
-                                   f"(p. {', '.join(map(str, low))}), so they use rough OCR text and "
-                                   "answers from them may be missing. Refresh the page and upload "
-                                   "the file again in a minute to retry.")
+                why = "; ".join(meta.get("gemini_errors", [])) or "unknown reason"
+                st.sidebar.warning(f"Gemini could not read {len(low)} pages of {name} "
+                                   f"(p. {', '.join(map(str, low))}; reason: {why}), so they use "
+                                   "rough OCR text and answers from them may be missing. Refresh "
+                                   "the page and upload the file again in a minute to retry.")
             elif low:
                 st.sidebar.warning(f"{len(low)} pages of {name} look handwritten or unclear, so "
                                    "answers from them may be missing. Tick 'Read handwritten pages' "

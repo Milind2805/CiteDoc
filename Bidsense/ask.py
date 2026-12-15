@@ -105,9 +105,17 @@ def transcribe_pages(images):
     from google.genai import types
 
     parts = [types.Part.from_bytes(data=img, mime_type="image/jpeg") for img in images]
-    text = client().models.generate_content(
+    resp = client().models.generate_content(
         model=TRANSCRIBE_MODEL, contents=parts + [TRANSCRIBE_PROMPT.format(n=len(images))],
-        config=types.GenerateContentConfig(temperature=0)).text or ""
+        config=types.GenerateContentConfig(temperature=0))
+    text = resp.text or ""
+    if not text.strip():
+        reason = "unknown"
+        try:
+            reason = str(resp.candidates[0].finish_reason)
+        except (AttributeError, IndexError, TypeError):
+            reason = str(getattr(resp, "prompt_feedback", None) or "no candidates")
+        raise RuntimeError(f"empty reply from Gemini (reason: {reason})")
     pieces = re.split(r"^[\s*#_]*=+\s*PAGE\s*\d+\s*=+[\s*#_]*$", text, flags=re.MULTILINE | re.IGNORECASE)
     pages = [p.strip() for p in pieces[1:]]
     if len(pages) != len(images):
