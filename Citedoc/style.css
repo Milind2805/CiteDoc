@@ -1,0 +1,44 @@
+@import url('https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,700&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;600&display=swap');
+
+html, body, .stApp, [data-testid="stMarkdownContainer"], .stTextInput, button, textarea {
+  font-family: 'IBM Plex Sans', system-ui, sans-serif;
+}
+.block-container { max-width: 52rem; padding-top: 5rem !important; }
+
+/* title block, like the corner of a drawing sheet */
+.sheet-head {
+  display: flex; gap: 0; border: 1.5px solid currentColor; width: fit-content; color: inherit;
+  font: 500 .72rem 'IBM Plex Mono', monospace; letter-spacing: .08em;
+}
+.sheet-head span { padding: .3rem .8rem; border-right: 1.5px solid currentColor; }
+.sheet-head span:last-child { border-right: 0; background: var(--primary-color, #b3261e); color: #fff; }
+.sheet-title {
+  font: 700 clamp(2.6rem, 7vw, 4rem)/1.05 'Fraunces', Georgia, serif !important;
+  letter-spacing: -.02em; margin: 1.1rem 0 .2rem !important; padding: 0 !important;
+}
+.sheet-title::after {            /* red-pen underline */
+  content: ''; display: block; width: 4.2rem; height: 5px; margin-top: .55rem;
+  background: var(--primary-color, #b3261e); border-radius: 3px;
+}
+.sheet-sub { opacity: .75; margin: .8rem 0 1.4rem; max-width: 38rem; }
+
+/* question and answer */
+.q { display: flex; gap: .7rem; align-items: baseline; margin: 1.2rem 0 .6rem;
+     font: 600 1.05rem 'IBM Plex Sans', sans-serif; }
+.q span { font: 500 .75rem 'IBM Plex Mono', monospace; background: var(--text-color, #1d2433);
+          color: var(--background-color, #f4efe3); padding: .1rem .45rem; border-radius: 3px; }
+[data-testid="stVerticalBlockBorderWrapper"] { border-color: currentColor !important;
+  border-width: 1.5px !important; border-radius: 4px !important; }
+.empty { border: 1.5px dashed currentColor; border-radius: 4px; padding: 1rem 1.2rem;
+         opacity: .8; margin-top: .5rem; }
+
+/* sidebar */
+[data-testid="stSidebar"] { border-right: 1.5px solid currentColor; }
+[data-testid="stSidebar"] h2, [data-testid="stSidebar"] h3 {
+  font: 700 .8rem 'IBM Plex Mono', monospace !important; letter-spacing: .1em;
+  text-transform: uppercase; border-bottom: 1.5px solid currentColor; padding-bottom: .3rem; }
+[data-baseweb="tag"] { border-radius: 3px !important; font-family: 'IBM Plex Mono', monospace; }
+
+/* small touches */
+.stButton > button, [data-testid="stExpander"] { border-radius: 4px; }
+[data-testid="stCaptionContainer"] { font-family: 'IBM Plex Mono', monospace; font-size: .75rem; }
