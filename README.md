@@ -1,12 +1,12 @@
 # CiteDoc
 
-Ask questions about any document (PDF, Word, TXT or Markdown) and get answers with page citations. It was built and evaluated on real e-procurement tender PDFs, including scanned Hindi pages, which are a hard test case. It also reads handwritten notes. It uses free tools only: local embeddings, a local reranker, Tesseract OCR and the Gemini free tier.
+Ask questions about any document (PDF, Word, TXT or Markdown) and get answers with page citations. It was built and evaluated on real e-procurement tender PDFs, including scanned Hindi pages, which are a hard test case. It also reads handwritten notes. It uses free tools only: local embeddings, a local reranker, Tesseract OCR and either the Gemini free tier or, in offline mode, a local model through Ollama.
 
 The focus of this project is **evaluation**: I wrote a question set first, then measured how each change to retrieval and prompting moved the answers, instead of judging by a few demo questions.
 
 [Live Demo](https://citedoc-ueraak2g4ap6u7fgt2bbht.streamlit.app/)
 
-> **Privacy:** search runs locally, but the excerpts used to answer each question (and, for handwritten pages, the page images) are sent to Google's Gemini API. On the free tier Google may use this content to improve its products, and human reviewers may read it. Don't upload confidential documents to the demo. A fully offline mode is planned (see *What I'd do next*).
+> **Privacy:** in the live demo and by default, search runs locally but the excerpts used to answer each question (and, for handwritten pages, the page images) are sent to Google's Gemini API. On the free tier Google may use this content to improve its products, and human reviewers may read it. Don't upload confidential documents to the demo. For those, run the app on your own computer in [offline mode](#offline-mode), where nothing is sent to Gemini.
 
 ## How it works
 
@@ -30,6 +30,53 @@ The focus of this project is **evaluation**: I wrote a question set first, then 
 In the app, upload up to 3 documents (PDF, Word, TXT or Markdown; 20 MB and 150 pages each). They are indexed in your session only (OCR included) and can be searched alone or together with the built-in samples. "Read handwritten pages with Gemini" is on by default (roughly 1 call per 3 handwritten pages) and only affects pages that OCR cannot read. Tick "Translate Hindi scanned pages" to add an English translation of Hindi pages (one Gemini call per page), which makes them searchable with English questions.
 
 To add a document permanently, put it in `Bidsense/data/` and run `python build_index.py`.
+
+## Offline mode
+
+Answers, overviews, query rewriting, Hindi translation and handwriting are all handled by a model running on your own computer through [Ollama](https://ollama.com), so documents and questions never leave it.
+
+```bash
+ollama pull qwen3.5:4b        # once, about 3.4 GB; suggested for 8 GB of RAM
+cd Bidsense
+python run_offline.py         # checks Ollama, then opens the app
+```
+
+- **It is a switch for the whole program** (`RAG_OFFLINE=1`, set by `run_offline.py`), not a checkbox, so a session cannot mix the two. The Gemini client refuses to start while it is on.
+- **Only this computer:** it rejects an Ollama address on another machine and Ollama's cloud models, which run on Ollama's servers. The app listens on `localhost` only, with Streamlit's usage statistics and Google Fonts turned off.
+- **Internet is needed once**, to download the Ollama model and the embedding and reranking models.
+- **Differences from Gemini:** no stronger second model after a doubtful refusal; handwritten pages are read one at a time and are off by default because they are slow on a CPU; answers without a page citation get a warning. The demo's question and upload limits are lifted.
+- **Answers are cached as plain text** in `cache/answers.json` on your computer. Delete that folder after working with confidential files.
+- **Slow or short of memory?** Try `RAG_LOCAL_MODEL=qwen3.5:2b`, or send less text with `RAG_CONTEXT_MAX=5000`. With 16 GB of RAM, try `qwen3.5:9b`.
+
+To measure what offline mode costs in accuracy, run the same questions through both models. The second script prints a results table and every question whose status changed:
+
+```bash
+python eval_answers.py                  # Gemini
+RAG_OFFLINE=1 python eval_answers.py    # local model (PowerShell: $env:RAG_OFFLINE="1"; python eval_answers.py)
+python compare_answers.py
+```
+
+The committed sample indexes contain English translations of the Hindi pages made by Gemini, so this compares the answering step, not translation.
+
+### Offline results
+
+`qwen3.5:4b` through Ollama on a thin laptop (Core i7-1250U, 16 GB RAM, no GPU, plugged in, thinking turned off), against `gemini-3.5-flash-lite` on the same 35 questions and the same indexes:
+
+| Model | Split | OK | CHECK | WRONG | Answers with warnings | Median seconds |
+|---|---|---|---|---|---|---|
+| Gemini | dev (16) | 11 | 3 | 2 | 0 | 1.9 |
+| Gemini | test (19) | 17 | 1 | 1 | 0 | 2.2 |
+| qwen3.5:4b | dev (16) | 11 | 3 | 2 | 3 | 65.0 |
+| qwen3.5:4b | test (19) | 17 | 2 | 0 | 4 | 53.5 |
+
+Checked by hand, the local model got about 30 of 35 right and Gemini about 31 of 35. The cost is speed: roughly a minute per answer on this CPU, about 30 times slower.
+
+- **Same refusals:** it refused the three unanswerable questions (`q15`, `t11`, `t12`) and, on `q16`, said the pre-bid details are blank in the document.
+- **Shared misses:** `q09` and `q11` (and `t03`, where it answered with the Bid Data Sheet instead of the 10% rule) are misses for both models.
+- **Extra misses:** `q05` lists only some of the documents for Envelope A. On `n03` it swapped the two amounts (tender form 43,100 and EMD 2,000, where the notice gives 2,000 and 4,310) and cited a file called `report.pdf` that does not exist. The keyword scorer marked `n03` OK because "4310" appears inside "43,100", so the hand check is lower than the automatic one.
+- **The page check earned its place:** it flagged `n03` (the invented file name), and `q13`, where the account details are right but cited to p.17 instead of p.16. It also gives some false alarms: the small model often cites as `[p.1]` without the file name, and trailing commas confuse the number check.
+- **Slow by design:** one call per answer, as with Gemini (1.11 calls per question), but each call takes about a minute here. A GPU or a smaller context would shrink that.
+- **Caveat:** settings were tuned on the dev set with Gemini, and 35 questions is small, so treat this as "close on this set", not a general claim.
 
 ## Evaluation
 
@@ -86,7 +133,7 @@ python eval_answers.py --split test
 
 - **Small question set.** 35 questions is still small; the dev score is optimistic because settings were picked on it.
 - **Hindi.** The embedding model and reranker are English-only, so English questions cannot find Hindi text. Build the index with `python build_index.py --translate --force` (one Gemini call per Hindi page) so each Hindi page also carries an English translation; without it, Hindi pages rank poorly and the early refusal check is skipped for them. Translations are machine-made: check amounts against the cited page. OCR on handwritten or blurry pages is mostly noise unless they are read by Gemini (see below).
-- **Privacy.** Only search is local; answering (and reading handwriting) uses the Gemini API, which on the free tier may keep and use what is sent.
+- **Privacy.** Outside offline mode only search is local; answering (and reading handwriting) uses the Gemini API, which on the free tier may keep and use what is sent.
 - **Handwriting.** Gemini's transcription of handwritten notes is usually readable but can misread words, numbers or diagrams, and anything it cannot read is marked `[?]`. Always check the cited page. Clear printed or typed documents give better answers than photos of notes.
 - **Legacy Hindi fonts.** `Tendernotice_1.pdf` is typed in a Kruti Dev-style font, so its text layer extracts as Latin gibberish. The indexer detects such pages and reads them with OCR instead. It also states that rates are valid for 120 days from opening, while `TenderDocument.pdf` says 180 days.
 - **Cross-references.** Tenders often say "as specified in the Bid Data Sheet", so the answer lives on a different page from the clause that asks the question.
@@ -105,18 +152,18 @@ export GEMINI_API_KEY=...           # PowerShell: $env:GEMINI_API_KEY="..."
 python facts.py                     # optional: overview of each document
 python ask.py                       # ask questions in the terminal
 streamlit run app.py                # the web app
+python run_offline.py               # the web app with a local model instead of Gemini
 ```
 
 Commit the `indexes/` folder after building so the deployed app starts fast; otherwise it builds the index on its first start.
 
-Settings (environment variables, defaults in `ask.py`): `RAG_TOP_K=15`, `RAG_KEEP=10`, `RAG_EXPAND=3`, `RAG_SECTION_MAX=1800`, `RAG_REWRITE_BELOW=0.30`, `RAG_REFUSE_BELOW=0.02`, `RAG_MULTIQ=1`, `RAG_MODE=hybrid`, `RAG_RERANKER=cross-encoder/ms-marco-MiniLM-L-6-v2` (`none` turns it off), `RAG_MODEL=gemini-3.5-flash-lite`, `RAG_FALLBACK_MODEL=gemini-3.5-flash` (`none` turns it off), `RAG_FALLBACK_ABOVE=0.5`, `RAG_TRANSCRIBE_MODEL` (model that reads handwritten pages, defaults to `RAG_MODEL`), `RAG_TRANSCRIBE_BATCH=3` (pages per Gemini call), `RAG_TRANSCRIBE_WORKERS=4` (calls at the same time; lower it if the free tier keeps saying busy).
+Settings (environment variables, defaults in `ask.py`): `RAG_TOP_K=15`, `RAG_KEEP=10`, `RAG_EXPAND=3`, `RAG_SECTION_MAX=1800`, `RAG_REWRITE_BELOW=0.30`, `RAG_REFUSE_BELOW=0.02`, `RAG_MULTIQ=1`, `RAG_MODE=hybrid`, `RAG_RERANKER=cross-encoder/ms-marco-MiniLM-L-6-v2` (`none` turns it off), `RAG_MODEL=gemini-3.5-flash-lite`, `RAG_FALLBACK_MODEL=gemini-3.5-flash` (`none` turns it off), `RAG_FALLBACK_ABOVE=0.5`, `RAG_TRANSCRIBE_MODEL` (model that reads handwritten pages, defaults to `RAG_MODEL`), `RAG_TRANSCRIBE_BATCH=3` (pages per Gemini call), `RAG_TRANSCRIBE_WORKERS=4` (calls at the same time; lower it if the free tier keeps saying busy). Offline mode: `RAG_OFFLINE=1`, `RAG_LOCAL_MODEL=qwen3.5:4b`, `RAG_OLLAMA_URL=http://127.0.0.1:11434`, `RAG_LOCAL_TIMEOUT=1800` (seconds).
 
 ## Stack
 
-Python · PyMuPDF · python-docx · Tesseract OCR · sentence-transformers (bge-small embeddings, MiniLM cross-encoder) · BM25 · Gemini API (free tier) · Streamlit
+Python · PyMuPDF · python-docx · Tesseract OCR · sentence-transformers (bge-small embeddings, MiniLM cross-encoder) · BM25 · Gemini API (free tier) · Ollama (offline mode) · Streamlit
 
 ## What I'd do next
 
-- An offline mode: answer with a local model through Ollama, so no document leaves the computer, and measure the accuracy cost on the same question set
 - Resolve "see Bid Data Sheet" cross-references explicitly
 - A multilingual embedding model for Hindi tenders
