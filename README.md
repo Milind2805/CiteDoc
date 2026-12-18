@@ -6,7 +6,9 @@ The focus of this project is **evaluation**: I wrote a question set first, then 
 
 [Live Demo](https://citedoc-jstuqkjsqbqgxygfuburzy.streamlit.app/)
 
-> **Privacy:** in the live demo and by default, search runs locally but the excerpts used to answer each question (and, for handwritten pages, the page images) are sent to Google's Gemini API. On the free tier Google may use this content to improve its products, and human reviewers may read it. Don't upload confidential documents to the demo. For those, run the app on your own computer in [offline mode](#offline-mode), where nothing is sent to Gemini.
+
+
+> **Privacy:** in the live demo and by default, search runs locally but the excerpts used to answer each question (and, for handwritten pages, the page images) are sent to Google's Gemini API. On the free tier Google may use this content to improve its products, and human reviewers may read it. Don't upload confidential documents to the demo. For those, run the app on your own computer in [offline model](https://github.com/userattachments/assets/59b917a9-27a9-4bae-ac16-36d836b1e3f3), where nothing is sent to Gemini.
 
 ## How it works
 
