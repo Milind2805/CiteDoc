@@ -4,7 +4,7 @@ Ask questions about any document (PDF, Word, TXT or Markdown) and get answers wi
 
 The focus of this project is **evaluation**: I wrote a question set first, then measured how each change to retrieval and prompting moved the answers, instead of judging by a few demo questions.
 
-[Live Demo](https://citedoc-ueraak2g4ap6u7fgt2bbht.streamlit.app/)
+[Live Demo](https://citedoc-jstuqkjsqbqgxygfuburzy.streamlit.app/)
 
 > **Privacy:** in the live demo and by default, search runs locally but the excerpts used to answer each question (and, for handwritten pages, the page images) are sent to Google's Gemini API. On the free tier Google may use this content to improve its products, and human reviewers may read it. Don't upload confidential documents to the demo. For those, run the app on your own computer in [offline mode](#offline-mode), where nothing is sent to Gemini.
 
